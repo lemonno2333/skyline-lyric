@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="前奏歌名态与原生悬停工具栏预览">
+  <defs>
+    <radialGradient id="intro-bg" cx="50%" cy="0%" r="90%">
+      <stop offset="0%" stop-color="#1d2238"/>
+      <stop offset="70%" stop-color="#0a0d16"/>
+      <stop offset="100%" stop-color="#06080e"/>
+    </radialGradient>
+    <radialGradient id="intro-glow" cx="50%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#a5b4fc" stop-opacity="0.28"/>
+      <stop offset="52%" stop-color="#c4b5fd" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="win-clip">
+      <rect x="36" y="28" width="808" height="284" rx="12"/>
+    </clipPath>
+    <filter id="win-shadow2" x="-5%" y="-10%" width="110%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.60"/>
+    </filter>
+    <filter id="intro-text-glow" x="-10%" y="-40%" width="120%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="g"/>
+      <feMerge>
+        <feMergeNode in="g"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .zh { font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif; }
+  </style>
+
+  <!-- Outer background -->
+  <rect width="880" height="340" fill="url(#intro-bg)"/>
+
+  <!-- Window shadow -->
+  <g filter="url(#win-shadow2)">
+    <rect x="36" y="28" width="808" height="284" rx="12" fill="#000000" fill-opacity="0.92"/>
+  </g>
+
+  <g clip-path="url(#win-clip)">
+    <!-- Lyric body -->
+    <rect x="36" y="64" width="808" height="248" fill="url(#intro-glow)"/>
+
+    <!-- Native GDI toolbar (exact colors from overlay/src/main.cpp) -->
+    <rect x="36" y="28" width="808" height="36" fill="rgb(0,0,0)" fill-opacity="0.90"/>
+    <line x1="36" y1="64" x2="844" y2="64" stroke="rgb(48,48,52)" stroke-width="1"/>
+
+    <!-- Toolbar title -->
+    <text class="zh" x="48" y="50" font-size="12" fill="rgb(128,128,134)">夜色漫过天际线 · 示例歌手</text>
+
+    <!-- Toolbar center buttons -->
+    <g class="zh" font-size="12" text-anchor="middle">
+      <rect x="348" y="34" width="58" height="24" rx="6" fill="rgb(15,15,16)" stroke="rgb(36,36,39)"/>
+      <text x="377" y="50" fill="rgb(178,178,182)">上一曲</text>
+
+      <rect x="412" y="34" width="48" height="24" rx="6" fill="rgb(38,38,41)" stroke="rgb(54,54,58)"/>
+      <text x="436" y="50" fill="#ffffff">暂停</text>
+
+      <rect x="466" y="34" width="58" height="24" rx="6" fill="rgb(15,15,16)" stroke="rgb(36,36,39)"/>
+      <text x="495" y="50" fill="rgb(178,178,182)">下一曲</text>
+    </g>
+
+    <!-- Toolbar right buttons -->
+    <g class="zh" font-size="12" text-anchor="middle">
+      <rect x="732" y="34" width="48" height="24" rx="6" fill="rgb(15,15,16)" stroke="rgb(36,36,39)"/>
+      <text x="756" y="50" fill="rgb(178,178,182)">锁定</text>
+
+      <rect x="786" y="34" width="48" height="24" rx="6" fill="rgb(15,15,16)" stroke="rgb(36,36,39)"/>
+      <text x="810" y="50" fill="rgb(178,178,182)">关闭</text>
+    </g>
+
+    <!-- Synthetic intro title line -->
+    <g class="zh" text-anchor="middle" filter="url(#intro-text-glow)">
+      <text x="440" y="176" font-size="44" font-weight="600" fill="#a5b4fc" letter-spacing="1.4">
+        夜色漫过天际线
+      </text>
+    </g>
+    <text class="zh" x="440" y="210" text-anchor="middle" font-size="18" fill="#a5b4fc" fill-opacity="0.72" letter-spacing="0.6">
+      示例歌手
+    </text>
+    <text class="zh" x="440" y="256" text-anchor="middle" font-size="20" font-weight="500" fill="#c4b5fd" fill-opacity="0.46" letter-spacing="0.8">
+      路灯把影子拉得很长
+    </text>
+  </g>
+
+  <!-- Subtle rim -->
+  <rect x="36.75" y="28.75" width="806.5" height="282.5" rx="11.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+</svg>

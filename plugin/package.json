@@ -1,0 +1,8 @@
+{
+  "name": "skyline-lyric-plugin",
+  "private": true,
+  "description": "天际屏桌面歌词 —— BetterNCM 插件。main.js 由 BetterNCM 用 new Function 当普通脚本求值，所以这里刻意不写 \"type\": \"module\"，测试也用同样方式加载它。",
+  "scripts": {
+    "test": "node test/main.test.mjs"
+  }
+}

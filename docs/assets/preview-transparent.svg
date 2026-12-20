@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="透明桌面模式预览">
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="48%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <radialGradient id="aurora-1" cx="18%" cy="22%" r="52%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aurora-2" cx="82%" cy="74%" r="52%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="dark-glow" x="-15%" y="-40%" width="130%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#000000" flood-opacity="0.72"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="12" flood-color="#000000" flood-opacity="0.52"/>
+    </filter>
+    <filter id="amb-blur-1"><feGaussianBlur stdDeviation="0.8"/></filter>
+    <filter id="amb-blur-2"><feGaussianBlur stdDeviation="2.0"/></filter>
+  </defs>
+
+  <style>
+    .zh { font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif; }
+  </style>
+
+  <!-- Modern gradient wallpaper -->
+  <rect width="880" height="340" fill="url(#wall)"/>
+  <rect width="880" height="340" fill="url(#aurora-1)"/>
+  <rect width="880" height="340" fill="url(#aurora-2)"/>
+
+  <!-- Ambient echoes floating directly on wallpaper -->
+  <g class="zh" fill="#7dd3fc" filter="url(#dark-glow)">
+    <text x="96" y="92" font-size="28" opacity="0.28" transform="rotate(-5 96 92)" filter="url(#amb-blur-1)">摇下车窗</text>
+    <text x="690" y="96" font-size="30" opacity="0.24" transform="rotate(4 690 96)" filter="url(#amb-blur-2)">整座城市</text>
+    <text x="140" y="256" font-size="26" opacity="0.22" transform="rotate(5 140 256)" filter="url(#amb-blur-2)">耳边经过</text>
+    <text x="660" y="252" font-size="28" opacity="0.26" transform="rotate(-4 660 252)" filter="url(#amb-blur-1)">夜色漫过</text>
+  </g>
+
+  <!-- Transparent mode lyrics (no panel background) -->
+  <g class="zh" text-anchor="middle" filter="url(#dark-glow)">
+    <text x="440" y="160" font-size="40" font-weight="600" fill="#7dd3fc" letter-spacing="1.2">
+      霓虹在挡风玻璃上碎成一片海
+    </text>
+    <text x="440" y="196" font-size="18" fill="#7dd3fc" fill-opacity="0.82" letter-spacing="0.3">
+      Neon shatters into a sea on the windshield
+    </text>
+    <text x="440" y="242" font-size="19" font-weight="500" fill="#bae6fd" fill-opacity="0.62" letter-spacing="0.6">
+      我只想开得再远一点 远到天亮
+    </text>
+  </g>
+
+  <!-- Subtle taskbar hint -->
+  <rect x="0" y="310" width="880" height="30" fill="#0f172a" fill-opacity="0.46"/>
+  <line x1="0" y1="310" x2="880" y2="310" stroke="#ffffff" stroke-opacity="0.10"/>
+  <rect x="380" y="319" width="12" height="12" rx="2" fill="#38bdf8" fill-opacity="0.75"/>
+  <rect x="404" y="319" width="12" height="12" rx="3" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="428" y="319" width="12" height="12" rx="6" fill="#ff9ec4" fill-opacity="0.72"/>
+  <rect x="452" y="319" width="12" height="12" rx="3" fill="#a78bfa" fill-opacity="0.65"/>
+  <rect x="476" y="319" width="12" height="12" rx="3" fill="#ffffff" fill-opacity="0.35"/>
+</svg>

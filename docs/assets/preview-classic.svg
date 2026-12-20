@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" role="img" aria-label="天际屏经典暗底模式预览">
+  <defs>
+    <radialGradient id="desktop-bg" cx="25%" cy="18%" r="85%">
+      <stop offset="0%" stop-color="#1c162b"/>
+      <stop offset="55%" stop-color="#0b0e17"/>
+      <stop offset="100%" stop-color="#07090f"/>
+    </radialGradient>
+    <radialGradient id="accent-glow" cx="50%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#ff9ec4" stop-opacity="0.28"/>
+      <stop offset="48%" stop-color="#d8b4fe" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.45"/>
+      <stop offset="28%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="72%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.52"/>
+    </linearGradient>
+    <clipPath id="panel-clip">
+      <rect x="40" y="36" width="1120" height="328" rx="16"/>
+    </clipPath>
+    <filter id="blur-1"><feGaussianBlur stdDeviation="0.6"/></filter>
+    <filter id="blur-2"><feGaussianBlur stdDeviation="1.4"/></filter>
+    <filter id="blur-3"><feGaussianBlur stdDeviation="2.6"/></filter>
+    <filter id="blur-4"><feGaussianBlur stdDeviation="4.2"/></filter>
+    <filter id="lyric-glow" x="-10%" y="-40%" width="120%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="g"/>
+      <feMerge>
+        <feMergeNode in="g"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="win-shadow" x="-5%" y="-10%" width="110%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.62"/>
+    </filter>
+  </defs>
+
+  <style>
+    .zh { font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif; }
+  </style>
+
+  <!-- Outer desktop canvas -->
+  <rect width="1200" height="400" fill="url(#desktop-bg)"/>
+
+  <!-- Floating overlay window -->
+  <g filter="url(#win-shadow)">
+    <rect x="40" y="36" width="1120" height="328" rx="16" fill="#000000" fill-opacity="0.92"/>
+  </g>
+
+  <g clip-path="url(#panel-clip)">
+    <rect x="40" y="36" width="1120" height="328" fill="url(#accent-glow)"/>
+    <rect x="40" y="36" width="1120" height="328" fill="url(#vignette)"/>
+
+    <!-- 4-stage ambient lyric echoes -->
+    <g class="zh" fill="#ff9ec4">
+      <text x="148" y="114" font-size="34" opacity="0.22" transform="rotate(-5 148 114)" filter="url(#blur-2)">夜色漫过</text>
+      <text x="930" y="106" font-size="38" opacity="0.18" transform="rotate(4 930 106)" filter="url(#blur-3)">天际线</text>
+      <text x="210" y="294" font-size="40" opacity="0.15" transform="rotate(6 210 294)" filter="url(#blur-4)">影子拉长</text>
+      <text x="860" y="302" font-size="32" opacity="0.23" transform="rotate(-4 860 302)" filter="url(#blur-1)">摇下车窗</text>
+      <text x="72" y="206" font-size="30" opacity="0.19" transform="rotate(-6 72 206)" filter="url(#blur-2)">耳边经过</text>
+      <text x="1008" y="218" font-size="36" opacity="0.16" transform="rotate(5 1008 218)" filter="url(#blur-3)">停不下来</text>
+      <text x="415" y="96" font-size="28" opacity="0.14" transform="rotate(3 415 96)" filter="url(#blur-3)">路灯</text>
+      <text x="735" y="92" font-size="30" opacity="0.17" transform="rotate(-3 735 92)" filter="url(#blur-2)">整座城市</text>
+      <text x="470" y="330" font-size="34" opacity="0.12" transform="rotate(-5 470 330)" filter="url(#blur-4)">windshield</text>
+      <text x="115" y="338" font-size="26" opacity="0.20" transform="rotate(4 115 338)" filter="url(#blur-1)">碎成</text>
+      <text x="980" y="338" font-size="28" opacity="0.14" transform="rotate(-6 980 338)" filter="url(#blur-3)">一片海</text>
+    </g>
+
+    <!-- Central current lyric (simulated YRC word-by-word rise) -->
+    <g class="zh" text-anchor="middle" filter="url(#lyric-glow)">
+      <text x="600" y="196" font-size="52" font-weight="600" fill="#ff9ec4" letter-spacing="1.5">
+        <tspan dy="-4">霓</tspan><tspan dy="-1">虹</tspan><tspan dy="0">在</tspan><tspan dy="1">挡</tspan><tspan dy="1">风</tspan><tspan dy="1">玻</tspan><tspan dy="1">璃</tspan><tspan dy="1">上</tspan><tspan dy="0">碎</tspan><tspan dy="0">成</tspan><tspan dy="0">一</tspan><tspan dy="0">片</tspan><tspan dy="0">海</tspan>
+      </text>
+    </g>
+
+    <!-- Translation line -->
+    <text class="zh" x="600" y="236" text-anchor="middle" font-size="21" fill="#ff9ec4" fill-opacity="0.72" letter-spacing="0.4">
+      Neon shatters into a sea on the windshield
+    </text>
+
+    <!-- Upcoming preview line (MD3 secondary role) -->
+    <text class="zh" x="600" y="286" text-anchor="middle" font-size="22" font-weight="500" fill="#d8b4fe" fill-opacity="0.44" letter-spacing="0.8">
+      我只想开得再远一点 远到天亮
+    </text>
+  </g>
+
+  <!-- Subtle window rim -->
+  <rect x="40.75" y="36.75" width="1118.5" height="326.5" rx="15.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+</svg>

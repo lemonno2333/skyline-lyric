@@ -1,0 +1,11 @@
+dist/
+renderer/node_modules/
+overlay/build/
+overlay/bin/
+overlay/third_party/webview2/
+overlay/probe.log
+*.obj
+*.pdb
+*.log
+.DS_Store
+Thumbs.db

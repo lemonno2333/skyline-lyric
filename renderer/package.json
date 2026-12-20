@@ -1,0 +1,13 @@
+{
+  "name": "skyline-lyric-renderer",
+  "private": true,
+  "type": "module",
+  "description": "天际屏歌词渲染器 —— 纯前端，可在浏览器里独立开发调试",
+  "scripts": {
+    "test": "node test/lyric-format.test.mjs && node test/host-bridge.test.mjs && node test/skyline.test.mjs",
+    "serve": "node serve.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "24.1.3"
+  }
+}

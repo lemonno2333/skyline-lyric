@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>天际屏歌词 · 渲染器调试页</title>
+<link rel="stylesheet" href="skyline.css">
+<style>
+  /* 调试页自己的控件，不属于渲染器本身 —— 宿主里不会加载这些 */
+  #panel{position:fixed;left:14px;bottom:14px;z-index:10;
+         font:12px/1.6 Consolas,"Microsoft YaHei",monospace;color:#cfd6e4;
+         background:rgba(12,14,20,.82);border:1px solid rgba(255,255,255,.13);
+         border-radius:9px;padding:11px 13px;width:330px;backdrop-filter:blur(8px)}
+  #panel .row{display:flex;align-items:center;gap:8px;margin:6px 0}
+  #panel button{font:inherit;color:#e8ecf4;background:#252a36;border:1px solid #39404f;
+                border-radius:5px;padding:3px 10px;cursor:pointer}
+  #panel button:hover{background:#303748}
+  #panel input[type=range]{flex:1;accent-color:#ff9ec4}
+  #panel .time{color:#ff9ec4;font-variant-numeric:tabular-nums;min-width:74px}
+  #hint{position:fixed;right:14px;top:14px;z-index:10;text-align:right;
+        font:11px/1.8 Consolas,monospace;color:#8891a3;background:rgba(12,14,20,.7);
+        border-radius:8px;padding:9px 12px}
+  #hint code{color:#ffd76a}
+  #cover{position:fixed;left:14px;top:14px;z-index:10;width:76px;height:76px;
+         border-radius:8px;border:1px solid rgba(255,255,255,.16)}
+</style>
+</head>
+<body>
+
+<canvas id="cover" width="76" height="76"></canvas>
+
+<div id="hint">
+  <code>?timeMs=12000</code> 冻结到某一刻<br>
+  <code>?intro=8000</code> 首句推后（看前奏卡片）<br>
+  <code>?title=</code> 留空 = 没有歌名<br>
+  <code>?debug=layout</code> 画参考线<br>
+  <code>?transparent=1</code> 透明模式（去掉背景板）<br>
+  <code>&amp;ambient=4</code> 氛围字密度（0 = 关）<br>
+  <code>?accent=%23ff9ec4</code> 指定主题色<br>
+  <code>&amp;gap=0.5</code> 歌词间隔整体缩放
+</div>
+
+<div id="panel">
+  <div class="row">
+    <button id="play">暂停</button>
+    <button id="restart">重播</button>
+    <span class="time" id="clock">0.00 / 0.00</span>
+  </div>
+  <div class="row">
+    <span>进度</span><input type="range" id="seek" min="0" max="1000" value="0">
+  </div>
+  <div class="row">
+    <span>倍速</span><input type="range" id="speed" min="25" max="200" value="100">
+    <span class="time" id="speedval">1.00×</span>
+  </div>
+</div>
+
+<script type="module">
+import { buildLyrics } from './lyric-format.js';
+import { SkylineLyrics } from './skyline.js';
+import { sampleAccent } from './accent.js';
+
+const q = new URLSearchParams(location.search);
+
+// ── 假歌词 ────────────────────────────────────────────────
+// 时长刻意忽长忽短：短的能验证「动画时长随行间隔收紧」这条推导有没有生效。
+const gapScale = Number(q.get('gap') ?? 1);
+
+const SONG = [
+  { text: '夜色漫过天际线', dur: 2600, tr: 'Night spills over the skyline' },
+  { text: '路灯把影子拉得很长', dur: 2200, tr: 'Street lamps stretch the shadows long' },
+  { text: '我数着回家的第七个路口', dur: 2900 },
+  { text: '风从耳边经过', dur: 900 },   // 短句：进/出动画应该明显更快
+  { text: '它没有停下来', dur: 1000 },
+  { text: '像所有没说完的话', dur: 2400, tr: 'Like every unfinished sentence' },
+  { text: '悬在半空', dur: 800 },
+  { text: '等着一个不会来的回答', dur: 2700 },
+  { text: '于是我把车窗摇下来', dur: 2100 },
+  { text: '让整座城市灌进来', dur: 2300 },
+  { text: '霓虹在挡风玻璃上碎成一片海', dur: 3200, tr: 'Neon shatters into a sea on the windshield' },
+  { text: '这一刻', dur: 700 },        // 极短：压力测试
+  { text: '我只想开得再远一点', dur: 2800 },
+  { text: '远到天亮', dur: 3000, tr: 'Far enough to see the dawn' },
+];
+
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const fmt = (ms) => {
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const f = Math.floor(ms % 1000);
+  return `${pad(m)}:${pad(s)}.${pad(f, 3)}`;
+};
+
+/** 把 SONG 生成成网易云那种格式的原始响应，好让 buildLyrics 走的是真路径。 */
+function mockResponse(song, scale, introMs = 0) {
+  const lrc = [];
+  const tlyric = [];
+  const yrc = [];
+  let t = 1500 + introMs;
+
+  for (const line of song) {
+    const dur = Math.round(line.dur * scale);
+    lrc.push(`[${fmt(t)}]${line.text}`);
+    if (line.tr) tlyric.push(`[${fmt(t)}]${line.tr}`);
+
+    // 逐字：均分时长，让效果和真 yrc 一致
+    const chars = [...line.text];
+    const per = dur / chars.length;
+    let body = '';
+    chars.forEach((c, i) => {
+      body += `(${Math.round(t + i * per)},${Math.round(per)},0)${c}`;
+    });
+    yrc.push(`[${t},${dur}]${body}`);
+    t += dur;
+  }
+
+  return { lrc: lrc.join('\n'), tlyric: tlyric.join('\n'), yrc: yrc.join('\n') };
+}
+
+// 若干行故意不给 yrc，用来验证伪逐字回退
+const raw = mockResponse(SONG, gapScale, Number(q.get('intro') ?? 0));
+raw.yrc = raw.yrc.split('\n').filter((_, i) => i % 3 !== 2).join('\n');
+
+const lyrics = buildLyrics(raw);
+const totalMs = lyrics.lines.at(-1).time + lyrics.lines.at(-1).duration + 2000;
+
+console.log('[天际屏] 解析结果', lyrics);
+console.log('[天际屏] 逐字行数',
+  lyrics.lines.filter((l) => l.words).length, '/', lyrics.lines.length);
+
+// ── 假封面 → 真采样 ───────────────────────────────────────
+// 用画出来的封面走一遍 sampleAccent，验证取色链路（宿主里换成真封面 URL）。
+function fakeCover() {
+  const c = document.getElementById('cover');
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 76, 76);
+  grad.addColorStop(0, '#3a1f4d');
+  grad.addColorStop(0.45, '#c2417a');
+  grad.addColorStop(1, '#ff9d5c');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 76, 76);
+  g.globalAlpha = 0.5;
+  g.fillStyle = '#ffd76a';
+  g.beginPath();
+  g.arc(52, 26, 20, 0, Math.PI * 2);
+  g.fill();
+  return c.toDataURL('image/png');
+}
+
+// ── 起渲染器 ──────────────────────────────────────────────
+const frozen = q.get('timeMs');
+const sky = new SkylineLyrics(document.body, {
+  debugLayout: q.get('debug') === 'layout',
+});
+// 这两项平时由宿主推（它读自己的 settings.ini），调试页里用查询参数直接喂。
+// 透明模式在这个页面上特别好看出来：页面的底是浏览器那层白，面板一撤就只剩歌词。
+sky.applySettings({
+  transparentBg: q.get('transparent') === '1',
+  ...(q.get('ambient') === null ? {} : { ambientMaxVisible: Number(q.get('ambient')) }),
+});
+sky.setLyrics(lyrics);
+
+// 歌名/歌手。`?title=` 留空就是「没有歌名」的样子 —— 那时前奏里不该出现卡片
+// （宿主那边同理：详情接口没回来之前，长前奏里画面就是干净的）。
+const trackTitle = q.get('title') ?? '夜色漫过天际线';
+sky.setTrack({
+  title: trackTitle,
+  artist: trackTitle ? '调试用歌手 / 另一位歌手' : null,
+});
+
+let accent = q.get('accent') || null;
+sampleAccent(fakeCover()).then((sampled) => {
+  // 显式指定优先，其次是采样结果，最后才是默认色
+  const color = q.get('accent') || sampled;
+  console.log('[天际屏] 封面采样主题色 =', sampled);
+  if (color) sky.applyAccent(color);
+  accent = color;
+});
+
+// ── 驱动 ──────────────────────────────────────────────────
+const el = (id) => document.getElementById(id);
+const seek = el('seek');
+const clock = el('clock');
+const playBtn = el('play');
+
+let speed = 1;
+let dragging = false;
+// 冻结模式下时钟停住，主循环不会再推进，画面就定在那一刻
+const frozenAt = frozen === null ? null : Number(frozen);
+let playing = frozenAt === null;
+
+sky.setPosition(frozenAt ?? 0, playing);
+if (frozenAt !== null) {
+  playBtn.disabled = true;
+  playBtn.textContent = '已冻结';
+}
+
+/** 拖进度条 / 重播：用当前位置或指定位置重新校准时钟。 */
+function seekTo(ms) {
+  sky.setPosition(ms, playing);
+}
+
+playBtn.addEventListener('click', () => {
+  if (frozenAt !== null) return;
+  playing = !playing;
+  // 以当前插值出来的位置为新基准，否则暂停期间时钟还在悄悄往前跑
+  sky.setPosition(sky.positionMs(), playing);
+  playBtn.textContent = playing ? '暂停' : '播放';
+});
+
+el('restart').addEventListener('click', () => seekTo(0));
+
+seek.addEventListener('pointerdown', () => { dragging = true; });
+seek.addEventListener('pointerup', () => { dragging = false; });
+seek.addEventListener('input', () => {
+  seekTo(Number(seek.value) / 1000 * totalMs);
+});
+
+el('speed').addEventListener('input', (e) => {
+  speed = Number(e.target.value) / 100;
+  el('speedval').textContent = `${speed.toFixed(2)}×`;
+});
+
+// 主循环只用来显示时间轴；歌词推进由渲染器内部的时钟负责
+let last = performance.now();
+function tick(now) {
+  requestAnimationFrame(tick);
+
+  // 倍速是演示用的：把时钟往前多推一点，其余逻辑不受影响
+  if (speed !== 1 && playing) {
+    sky.setPosition(sky.positionMs() + (now - last) * (speed - 1), true);
+  }
+  last = now;
+
+  const pos = sky.positionMs();
+  clock.textContent = `${(pos / 1000).toFixed(2)} / ${(totalMs / 1000).toFixed(2)}`;
+  if (!dragging) {
+    seek.value = String(Math.max(0, Math.min(1000, pos / totalMs * 1000)));
+  }
+  if (pos > totalMs && playing) seekTo(0);
+}
+requestAnimationFrame(tick);
+
+// 暴露给 devtools 手动拨
+window.__sky = sky;
+window.__accent = () => accent;
+</script>
+</body>
+</html>

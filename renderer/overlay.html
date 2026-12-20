@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>天际屏歌词</title>
+<!-- 空 data URI：浏览器就不会再去请求 favicon.ico，宿主日志里少一行假的 404 -->
+<link rel="icon" href="data:,">
+<!--
+  生产页面：宿主 WebView2 加载的就是这个。
+  与 index.html（浏览器调试页）共用同一套渲染器模块，区别只在于数据来源 ——
+  调试页自己造假数据，这里从宿主推来的消息里取。
+
+  这个页面里**没有工具栏**：宿主那边工具栏是单独的窗口、原生绘制的（详见
+  overlay/src/main.cpp 里「工具栏窗口」那段）。原因不在这里，在 Windows 的命中
+  测试规则：穿透样式 WS_EX_TRANSPARENT 只对分层窗口整体生效，而 WebView2 的子
+  窗口铺满客户区、宿主的 WM_NCHITTEST 永远轮不到。想让「歌词区穿透、工具栏照旧
+  可点」，两者就只能分在两个窗口里。
+
+  于是这个页面拿到的 viewport 就是歌词区本身（--sky-toolbar-h 恒为 0），它负责的
+  只剩下「未锁定时让窗口能被拖动和缩放」—— 见下面 zoneAt 那段。
+-->
+<link rel="stylesheet" href="skyline.css">
+<style>
+  /* 页面整体必须透明，否则会盖掉 WebView2 的逐像素透明 */
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; }
+
+  /*
+    WebView2 对全透明像素不会把鼠标交给页面。留一层几乎不可见的命中底色，
+    才能让空白处也进入下面的拖动/缩放逻辑。alpha 至少要高于分层窗口的透明命中阈值；
+    锁定时收到宿主状态后清成全透明，由 WS_EX_TRANSPARENT 整窗穿透。
+  */
+  #hit-surface { position: fixed; inset: 0; background: rgba(0, 0, 0, .02); }
+
+  /* 数据没来之前不显示歌词，避免出现一帧空白黑块 */
+  #lyric { opacity: 0; transition: opacity .4s ease; pointer-events: none; }
+  #lyric.ready { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="hit-surface" aria-hidden="true"></div>
+<div id="lyric"></div>
+
+<script type="module">
+import { SkylineLyrics } from './skyline.js';
+import { connectHost } from './host-bridge.js';
+
+const sky = new SkylineLyrics(document.getElementById('lyric'), {});
+const hitSurface = document.getElementById('hit-surface');
+const host = connectHost(sky, {
+  onStatus({ type }) {
+    // 收到第一批数据后再淡入，加载过程中不会闪一下黑屏
+    if (type === 'lyrics') document.getElementById('lyric').classList.add('ready');
+  },
+  onSettings({ locked }) {
+    // 未锁定时需要非零像素 alpha 才能通过分层窗口命中测试；锁定时宿主整窗穿透，
+    // 把命中底色清掉以免在桌面上留下暗层。
+    if (typeof locked === 'boolean') {
+      hitSurface.style.background = locked ? 'transparent' : 'rgba(0, 0, 0, .02)';
+    }
+  },
+});
+
+/**
+ * 拖动窗口 / 拉边缩放。
+ *
+ * 为什么这件事归页面做：WebView2 在自己的客户区里铺满了子窗口，宿主窗口的
+ * WM_NCHITTEST 根本不会被问到（那个位置先被 WebView2 的子窗口吃掉了），所以宿主
+ * 无从判断鼠标落在边框上还是歌词中间。反过来，未锁定时命中底色确保分层窗口能把
+ * 鼠标事件交给页面 —— 页面判断这一下是拖动还是缩放哪条边，发命令回去，宿主再
+ * 起系统的移动/缩放循环（见 main.cpp 的 StartPanelDragOrResize）。
+ *
+ * 锁定之后这条路整条用不上：那时歌词窗被标成 WS_EX_TRANSPARENT，鼠标事件直接穿到
+ * 桌面，页面一个事件也收不到，宿主那边也会忽略这些命令。
+ */
+
+// 边框上留给缩放的热区宽度，要和宿主 main.cpp 里的 kResizeBorder 保持一致。
+// 两边不一致会出现「看着在边上、其实在拖窗口」这类错位。
+const EDGE = 8;
+
+function zoneAt(x, y) {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const left = x < EDGE;
+  const right = x >= w - EDGE;
+  const top = y < EDGE;
+  const bottom = y >= h - EDGE;
+
+  // 角优先：角上同时满足两条边，但给「左边」之类的单边命中码会让用户拖不动对角线
+  if (top && left) return 'topleft';
+  if (top && right) return 'topright';
+  if (bottom && left) return 'bottomleft';
+  if (bottom && right) return 'bottomright';
+  if (left) return 'left';
+  if (right) return 'right';
+  if (top) return 'top';
+  if (bottom) return 'bottom';
+  return null;   // 中间：整块可拖
+}
+
+const CURSORS = {
+  topleft: 'nwse-resize', bottomright: 'nwse-resize',
+  topright: 'nesw-resize', bottomleft: 'nesw-resize',
+  left: 'ew-resize', right: 'ew-resize',
+  top: 'ns-resize', bottom: 'ns-resize',
+};
+
+// 光标得自己设：命中测试没经过宿主，系统那套「按命中码给光标」也就没发生。
+function updateCursor(x, y) {
+  const zone = zoneAt(x, y);
+  document.documentElement.style.cursor = zone ? CURSORS[zone] : 'move';
+}
+
+document.addEventListener('mousemove', (e) => updateCursor(e.clientX, e.clientY), true);
+window.addEventListener('mouseleave', () => {
+  document.documentElement.style.cursor = '';
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const zone = zoneAt(e.clientX, e.clientY);
+  host.send({ type: 'cmd', cmd: zone ? `resize-${zone}` : 'drag' });
+  // 挡掉 WebView2 自己的文本选中/拖拽：这一下已经被认成窗口操作了
+  e.preventDefault();
+}, true);
+
+// 方便在宿主里按 F12 调试
+window.__sky = sky;
+window.__host = host;
+</script>
+</body>
+</html>
