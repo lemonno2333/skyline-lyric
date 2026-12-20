@@ -8,7 +8,7 @@
   "author": "lemonno2333",
   "author_link": "https://github.com/lemonno2333",
   "description": "把桌面歌词换成小米 YU7 天际屏样式：宿主是独立悬浮窗，插件只负责把歌词与播放进度喂给它。",
-  "preview": "preview.svg",
+  "preview": "preview.jpg",
   "type": "extension",
   "require_restart": false,
   "ncm-version-req": "> 3.1.11",

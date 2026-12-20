@@ -146,6 +146,7 @@ globalThis.fetch = async (url, init = {}) => {
 // ── 假 betterncm ──────────────────────────────────────────
 const files = new Map();     // 假文件系统，键是插件用的相对路径
 const config = new Map();
+const openedUrls = [];
 const normPath = (p) => String(p ?? '').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
 const fsPaths = new Set([BUNDLED_ZIP, OLD_RUNTIME_DIR]);
 const unzipCalls = [];
@@ -202,6 +203,7 @@ globalThis.betterncm = {
     },
   },
   ncm: {
+    openUrl: (url) => openedUrls.push(url),
     getNCMFullVersion: () => '3.1.23.204764',
     getNCMPackageVersion: () => '3.1.23',
     // 这个接口在 NCM 3.1.23 上返回 null（BetterNCM 那个是「摸」出来的内部接口，版本
@@ -986,6 +988,21 @@ for (const [what, el] of [['面板根', panel], ['路径输入框', input], ['�
   eq(`${what}上没有写死的颜色`, hardcoded(el), []);
 }
 
+// 商店上架准则第 5 项：显著的源码仓库与问题反馈入口（走 betterncm.ncm.openUrl）
+const repoBtn = findDeep(panel, (el) => el.tagName === 'button' && el.textContent === '源代码仓库（GitHub）');
+const issuesBtn = findDeep(panel, (el) => el.tagName === 'button' && el.textContent === '问题反馈（GitHub Issues）');
+ok('面板上有源代码仓库按钮', !!repoBtn);
+ok('面板上有问题反馈按钮', !!issuesBtn);
+eq('源代码仓库按钮上没有写死的颜色', hardcoded(repoBtn), []);
+eq('问题反馈按钮上没有写死的颜色', hardcoded(issuesBtn), []);
+openedUrls.length = 0;
+repoBtn?.onclick?.();
+issuesBtn?.onclick?.();
+eq('点击按钮通过 openUrl 打开仓库与 Issues', openedUrls, [
+  'https://github.com/lemonno2333/skyline-lyric',
+  'https://github.com/lemonno2333/skyline-lyric/issues',
+]);
+
 const launch = findDeep(panel, (el) => el.tagName === 'button' && el.textContent === '启动天际屏');
 ok('面板上有手动启动按钮', !!launch);
 launch?.onclick?.();
@@ -1010,7 +1027,8 @@ eq('带着令牌', postsTo('/settings')[0]?.headers['x-skyline-token'], skyHost.
 eq('本地也存了一份（下次打开面板滑块有初值）', config.get('currentFontSize'), 90);
 
 // 时间轴开关：默认跟逐字数据，去掉就退回 lrc 的行时间
-const timeBox = findDeep(panel, (el) => el.tagName === 'input' && el.type === 'checkbox');
+const timeBox = checkByLabel(panel, '歌词时间轴跟随逐字数据')?.children
+  ?.find((c) => c.tagName === 'input');
 ok('面板上有时间轴开关', !!timeBox);
 eq('默认勾上（跟逐字数据那条轴）', timeBox?.checked, true);
 
@@ -1417,6 +1435,29 @@ await until('所有候选均不存在时写错误日志',
 eq('找不到宿主时不调用 exec', skyHost.execCalls.length, execBeforeMissing);
 skyHost.running = true;
 await settle(8);
+
+// ── 9f. 原生按钮接管开关与误拦防护 ─────────────────────────
+const playlistBtn = makeEl('button');
+playlistBtn.matches = (sel) => sel.includes('button');
+playlistBtn.getAttribute = (attr) => (attr === 'title' ? '播放列表' : null);
+playlistBtn.closest = (sel) => (sel.includes('.side') ? { closest: () => null } : null);
+const evPlaylist = makeClickEvent(playlistBtn);
+for (const fn of clickHooks) fn(evPlaylist);
+eq('非歌词按钮（如播放列表）不会被误拦截', evPlaylist.prevented, false);
+
+const hookBox = checkByLabel(panel, '接管网易云原生桌面歌词按钮')?.children
+  ?.find((c) => c.tagName === 'input');
+ok('面板上有接管原生桌面歌词按钮开关', !!hookBox);
+eq('接管开关默认开启', hookBox?.checked, true);
+hookBox.checked = false;
+hookBox.onchange?.();
+eq('关闭开关写入配置', config.get('hookNativeLyricsBtn'), false);
+const evDisabled = makeClickEvent(nativeBtn);
+for (const fn of clickHooks) fn(evDisabled);
+eq('关闭接管后点击原生按钮不再拦截', evDisabled.prevented, false);
+hookBox.checked = true;
+hookBox.onchange?.();
+eq('重新开启开关恢复拦截配置', config.get('hookNativeLyricsBtn'), true);
 
 console.log = realLog;
 report();

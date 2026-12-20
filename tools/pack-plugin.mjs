@@ -225,7 +225,9 @@ function main() {
     writeFileSync(join(stageDir, 'LICENSE'), licenseBuf);
     writeFileSync(join(stageDir, 'NOTICE.md'), noticeBuf);
     if (manifest.preview) {
-      const previewSrc = join(ROOT_DIR, 'docs/assets/preview-classic.svg');
+      const exactSrc = join(ROOT_DIR, 'docs/assets', manifest.preview);
+      const fallbackSrc = join(ROOT_DIR, 'docs/assets/preview-classic.svg');
+      const previewSrc = existsSync(exactSrc) ? exactSrc : fallbackSrc;
       if (existsSync(previewSrc)) {
         writeFileSync(join(stageDir, manifest.preview), readFileSync(previewSrc));
       }

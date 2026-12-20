@@ -42,6 +42,21 @@
   const PORT_PATH = `${DATA_DIR}/port.json`;
   const LOG_PATH = `${DATA_DIR}/skyline.log`;
 
+  const REPO_URL = 'https://github.com/lemonno2333/skyline-lyric';
+  const ISSUES_URL = `${REPO_URL}/issues`;
+
+  function openExternalUrl(url) {
+    try {
+      if (typeof betterncm?.ncm?.openUrl === 'function') {
+        betterncm.ncm.openUrl(url);
+        return true;
+      }
+    } catch (e) {
+      log('打开外部链接失败', String(e));
+    }
+    return false;
+  }
+
   // ── 宿主自动寻址与按版本释放（方案 C）─────────────────────
   // 优先级：
   //   1. 用户在设置页手动填写的 exePath（非空时覆盖）
@@ -672,9 +687,11 @@
     return labels;
   }
 
+  function shouldHookNativeLyricsButton() {
+    return cfg('hookNativeLyricsBtn', true) !== false;
+  }
+
   function isNativeLyricsButton(control) {
-    // 网易云当前版本的原生桌面歌词按钮路径（span 位于 button[2] 内）。
-    if (matchesKnownNativeLyricsButton(control)) return true;
     if (!isInPlayerActionArea(control)) return false;
 
     const labels = [];
@@ -691,7 +708,7 @@
     }
     labels.push(...collectReactLabelStrings(control));
 
-    return labels.some((value) => {
+    const matchedByLabel = labels.some((value) => {
       const label = value.trim();
       const compact = label.replace(/\s+/g, '');
       return /桌面\s*歌词|desktop[\s._-]*lyrics?|desk[-_]?lyrics?/i.test(label)
@@ -699,9 +716,19 @@
         || /^(?:歌词|词|lyrics?)$/i.test(compact)
         || /(?:^|[\s_-])(?:icon[-_])?lyrics?(?:$|[\s_-])/i.test(label);
     });
+    if (matchedByLabel) return true;
+
+    const hasExplicitOtherAction = labels.some((value) =>
+      /音量|静音|列表|队列|音质|音效|循环|随机|模式|一起听|心动|喜欢|收藏|volume|mute|playlist|queue|quality|loop|shuffle/i
+        .test(value));
+    if (hasExplicitOtherAction) return false;
+
+    // 绝对 XPath 仅作最后兜底，避免其他美化播放条插件调整按钮顺序时误拦截。
+    return matchesKnownNativeLyricsButton(control);
   }
 
   function interceptNativeLyricsClick(event) {
+    if (!shouldHookNativeLyricsButton()) return;
     const control = findPlayerActionControl(event);
     if (!control || !isNativeLyricsButton(control)) return;
 
@@ -1856,6 +1883,24 @@
     header.append(titleBox, status);
     wrap.appendChild(header);
 
+    const linksRow = document.createElement('div');
+    linksRow.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+    const makeLinkBtn = (text, url) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = text;
+      btn.style.cssText = 'padding:4px 10px;border-radius:4px;'
+        + 'border:1px solid rgba(127,127,127,.4);background:rgba(127,127,127,.14);'
+        + 'color:inherit;cursor:pointer;font-size:12px';
+      btn.onclick = () => openExternalUrl(url);
+      return btn;
+    };
+    linksRow.append(
+      makeLinkBtn('源代码仓库（GitHub）', REPO_URL),
+      makeLinkBtn('问题反馈（GitHub Issues）', ISSUES_URL),
+    );
+    wrap.appendChild(linksRow);
+
     const makeCard = (heading, description) => {
       const card = document.createElement('section');
       card.style.cssText = 'display:flex;flex-direction:column;gap:13px;padding:15px;'
@@ -1929,6 +1974,23 @@
       setTimeout(() => { save.textContent = '保存'; }, 1200);
     };
     runtimeBody.appendChild(save);
+
+    const hookRow = document.createElement('label');
+    hookRow.style.cssText = 'display:flex;gap:8px;align-items:center';
+    const hookBox = document.createElement('input');
+    hookBox.type = 'checkbox';
+    hookBox.checked = shouldHookNativeLyricsButton();
+    hookBox.onchange = () => {
+      setCfg('hookNativeLyricsBtn', hookBox.checked);
+      if (!hookBox.checked && nativeLyricsButton?.classList) {
+        nativeLyricsButton.classList.remove('skyline-lyric-native-active', 'skyline-lyric-native-busy');
+      }
+    };
+    hookRow.append(
+      hookBox,
+      document.createTextNode('接管网易云原生桌面歌词按钮（关闭可避免与修改播放条的插件冲突）'),
+    );
+    runtimeBody.appendChild(hookRow);
 
     /**
      * 一根滑块：文字 + 轨道 + 右侧读数。拖动会连着触发，等停手再推 —— 宿主每收一次
