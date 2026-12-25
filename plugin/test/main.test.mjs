@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { eq, ok, report } from '../../renderer/test/harness.mjs';
 
 // 方案 C：内置 overlay.zip 按版本释放到 <dataPath>\skyline-overlay\runtime-<version>\
-const RUNTIME_DIR = 'C:\\betterncm\\skyline-overlay\\runtime-0.1.0';
+const RUNTIME_DIR = 'C:\\betterncm\\skyline-overlay\\runtime-0.1.1';
 const RUNTIME_EXE = `${RUNTIME_DIR}\\overlay.exe`;
 const BUNDLED_ZIP = 'C:\\betterncm\\plugins_runtime\\skyline-lyric\\overlay.zip';
 const OLD_RUNTIME_DIR = 'C:\\betterncm\\skyline-overlay\\runtime-0.0.9';
@@ -49,7 +49,7 @@ const skyHost = {
   // 宿主在线时插件经 POST /log 写来的日志（单独存，不随 skyHost.posts.length = 0 清空）
   logs: [],
   settings: {
-    version: '0.1.0',
+    version: '0.1.1',
     bgAlpha: 88,
     locked: false,
     hideNative: true,
@@ -431,7 +431,7 @@ globalThis.window.onProcessLyrics = function (lyric, songId) {
 
 // ── 假的 plugin 对象（框架注入脚本时的第一个参数）────────
 globalThis.plugin = {
-  manifest: { slug: 'skyline-lyric', version: '0.1.0' },
+  manifest: { slug: 'skyline-lyric', version: '0.1.1' },
   pluginPath: './plugins_runtime/skyline-lyric',
   getConfig: (key, fallback) => (config.has(key) ? config.get(key) : fallback),
   setConfig: (key, value) => config.set(key, value),
@@ -1458,6 +1458,31 @@ eq('关闭接管后点击原生按钮不再拦截', evDisabled.prevented, false)
 hookBox.checked = true;
 hookBox.onchange?.();
 eq('重新开启开关恢复拦截配置', config.get('hookNativeLyricsBtn'), true);
+
+// ── 9g. channel.registerCall 多播链式包装与自定义 exePath 校验 ─
+const externalProgress = [];
+channel.registerCall('audioplayer.onPlayProgress', (id, sec) => {
+  externalProgress.push([id, sec]);
+});
+channelHandlers.get('audioplayer.onPlayProgress')('99999_TEST', 42.5, 1);
+await settle();
+eq('其他插件注册的 onPlayProgress 回调不会被吞掉', externalProgress, [['99999_TEST', 42.5]]);
+
+// 自定义非法 exePath（含引号 / 非 .exe）必须被拦截，绝不传给 betterncm.app.exec
+skyHost.running = false;
+const execBeforeBad = skyHost.execCalls.length;
+config.set('exePath', 'C:\\evil.exe" --arg');
+launchBtn?.onclick?.();
+await until('非法自定义 exePath 写入错误日志', () => logged().includes('自定义宿主路径无效'), 4000);
+eq('包含引号的自定义路径不调用 exec', skyHost.execCalls.length, execBeforeBad);
+
+config.set('exePath', 'C:\\not-an-exe.bat');
+launchBtn?.onclick?.();
+await settle(8);
+eq('非 .exe 后缀的自定义路径不调用 exec', skyHost.execCalls.length, execBeforeBad);
+config.delete('exePath');
+skyHost.running = true;
+await settle(8);
 
 console.log = realLog;
 report();

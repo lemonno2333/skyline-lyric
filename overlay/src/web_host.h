@@ -25,7 +25,9 @@ public:
     WebHost& operator=(const WebHost&) = delete;
 
     // 异步创建环境与控制器。窗口必须已经创建。
-    bool Init(HWND hwnd, const std::wstring& userDataDir, const std::wstring& url);
+    // enableDevTools 在发行版默认关闭，仅调试参数/环境变量开启。
+    bool Init(HWND hwnd, const std::wstring& userDataDir, const std::wstring& url,
+              bool enableDevTools = false);
 
     // 页面加载完成且脚本已就绪（页面主动上报）时回调，在 UI 线程上执行。
     void SetOnReady(std::function<void()> cb) { onReady_ = std::move(cb); }
@@ -59,6 +61,7 @@ private:
 
     HWND hwnd_ = nullptr;
     bool ready_ = false;
+    std::wstring allowedPrefix_;
     std::function<void()> onReady_;
     std::function<void(const std::wstring&, const std::wstring&)> onCommand_;
 };

@@ -14,10 +14,12 @@
 namespace sky {
 namespace {
 
-constexpr size_t kMaxHeaderBytes = 32 * 1024;
-constexpr size_t kMaxBodyBytes   = 16 * 1024 * 1024;  // 带逐字的歌词也就几百 KB，留足余量
-constexpr int    kRecvTimeoutMs  = 5000;
-constexpr int    kSendTimeoutMs  = 5000;
+constexpr size_t    kMaxHeaderBytes    = 16 * 1024;
+constexpr size_t    kMaxBodyBytes      = 2 * 1024 * 1024;  // 带逐字的歌词也就几百 KB，留足余量
+constexpr int       kRecvTimeoutMs     = 1500;
+constexpr int       kSendTimeoutMs     = 1500;
+constexpr ULONGLONG kMaxRequestTotalMs = 3000;
+constexpr int       kMaxConcurrentConns = 8;
 
 std::atomic<int> g_wsaRefs{0};
 
@@ -57,9 +59,11 @@ const char* StatusText(int code) {
         case 401: return "Unauthorized";
         case 403: return "Forbidden";
         case 404: return "Not Found";
-        case 413: return "Payload Too Large";
         case 405: return "Method Not Allowed";
+        case 408: return "Request Timeout";
+        case 413: return "Payload Too Large";
         case 500: return "Internal Server Error";
+        case 503: return "Service Unavailable";
         default:  return "OK";
     }
 }
@@ -73,6 +77,20 @@ bool SendAll(SOCKET s, const std::string& data) {
         sent += static_cast<size_t>(n);
     }
     return true;
+}
+
+void SendResponse(SOCKET c, const HttpResponse& res) {
+    std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + StatusText(res.status) + "\r\n";
+    out += "Content-Type: " + res.contentType + "\r\n";
+    out += "Content-Length: " + std::to_string(res.body.size()) + "\r\n";
+    out += "Connection: close\r\n";
+    for (const auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
+    out += "\r\n";
+    out += res.body;
+
+    SendAll(c, out);
+    shutdown(c, SD_SEND);
+    closesocket(c);
 }
 
 }  // namespace
@@ -93,8 +111,10 @@ bool HttpServer::Start(uint16_t port, Handler handler) {
         return false;
     }
 
+    // Windows 下使用 SO_EXCLUSIVEADDRUSE 防止其他本地进程抢占同一回环端口
     BOOL yes = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+               reinterpret_cast<const char*>(&yes), sizeof(yes));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -125,7 +145,7 @@ bool HttpServer::Start(uint16_t port, Handler handler) {
     }
 
     listenSock_ = static_cast<uintptr_t>(s);
-    stopping_ = false;
+    stopping_.store(false);
     thread_ = std::thread([this] { Loop(); });
     Log(L"[http] 已监听 127.0.0.1:%u", static_cast<unsigned>(port_));
     return true;
@@ -133,17 +153,163 @@ bool HttpServer::Start(uint16_t port, Handler handler) {
 
 void HttpServer::Stop() {
     if (listenSock_ == ~uintptr_t(0)) return;
-    stopping_ = true;
-    if (thread_.joinable()) thread_.join();     // Loop 自己关 socket
+    stopping_.store(true);
+    if (thread_.joinable()) thread_.join();     // Loop 自己关监听 socket
+
+    std::unique_lock<std::mutex> lock(connMutex_);
+    connCv_.wait(lock, [this] { return activeConns_ == 0; });
+    lock.unlock();
+
     WsaRelease();
+}
+
+void HttpServer::HandleClient(uintptr_t sock) {
+    struct ConnGuard {
+        HttpServer* self;
+        ~ConnGuard() {
+            std::lock_guard<std::mutex> lock(self->connMutex_);
+            --self->activeConns_;
+            self->connCv_.notify_all();
+        }
+    } guard{this};
+
+    const SOCKET c = static_cast<SOCKET>(sock);
+    DWORD timeout = kRecvTimeoutMs;
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    timeout = kSendTimeoutMs;
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+
+    const ULONGLONG deadline = GetTickCount64() + kMaxRequestTotalMs;
+    HttpResponse res;
+
+    // ── 读头 ──
+    std::string raw;
+    char buf[8192];
+    size_t headerEnd = std::string::npos;
+    bool timedOut = false;
+    while (headerEnd == std::string::npos) {
+        if (GetTickCount64() > deadline) {
+            timedOut = true;
+            break;
+        }
+        const int n = recv(c, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        raw.append(buf, static_cast<size_t>(n));
+        headerEnd = raw.find("\r\n\r\n");
+        if (raw.size() > kMaxHeaderBytes) break;
+    }
+
+    if (timedOut) {
+        res.status = 408;
+        res.body = "request timeout";
+    } else if (headerEnd != std::string::npos && headerEnd > kMaxHeaderBytes) {
+        res.status = 413;
+        res.body = "header too large";
+    } else if (headerEnd == std::string::npos) {
+        res.status = raw.size() > kMaxHeaderBytes ? 413 : 400;
+        res.body = res.status == 413 ? "header too large" : "bad request";
+    }
+
+    HttpRequest req;
+    size_t bodyStart = 0;
+    if (res.status == 200) {
+        const std::string head = raw.substr(0, headerEnd);
+        bodyStart = headerEnd + 4;
+
+        // 请求行
+        size_t lineEnd = head.find("\r\n");
+        const std::string reqLine = head.substr(0, lineEnd);
+        size_t sp1 = reqLine.find(' ');
+        size_t sp2 = reqLine.find(' ', sp1 == std::string::npos ? sp1 : sp1 + 1);
+        if (sp1 == std::string::npos || sp2 == std::string::npos) {
+            res.status = 400;
+            res.body = "bad request line";
+        } else {
+            req.method = ToLower(reqLine.substr(0, sp1));
+            const std::string target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
+            const size_t q = target.find('?');
+            req.path = q == std::string::npos ? target : target.substr(0, q);
+            req.query = q == std::string::npos ? "" : target.substr(q + 1);
+
+            // 头
+            size_t pos = lineEnd == std::string::npos ? head.size() : lineEnd + 2;
+            while (pos < head.size()) {
+                size_t eol = head.find("\r\n", pos);
+                if (eol == std::string::npos) eol = head.size();
+                if (eol == pos) break;
+                const std::string ln = head.substr(pos, eol - pos);
+                const size_t colon = ln.find(':');
+                if (colon != std::string::npos) {
+                    req.headers[ToLower(Trim(ln.substr(0, colon)))] = Trim(ln.substr(colon + 1));
+                }
+                pos = eol + 2;
+            }
+        }
+    }
+
+    // ── 读 body ──
+    if (res.status == 200) {
+        size_t contentLength = 0;
+        auto it = req.headers.find("content-length");
+        if (it != req.headers.end()) {
+            try {
+                contentLength = static_cast<size_t>(std::stoull(it->second));
+            } catch (...) {
+                contentLength = 0;
+            }
+        }
+        if (contentLength > kMaxBodyBytes) {
+            res.status = 413;
+            res.body = "body too large";
+        } else if (contentLength > 0) {
+            std::string body = raw.substr(bodyStart);
+            while (body.size() < contentLength) {
+                if (GetTickCount64() > deadline) {
+                    timedOut = true;
+                    break;
+                }
+                const int n = recv(c, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                body.append(buf, static_cast<size_t>(n));
+            }
+            if (timedOut) {
+                res.status = 408;
+                res.body = "request timeout";
+            } else if (body.size() < contentLength) {
+                res.status = 400;
+                res.body = "incomplete body";
+            } else {
+                req.body = body.substr(0, contentLength);
+            }
+        }
+    }
+
+    // ── 分发 ──
+    if (res.status == 200) {
+        if (handler_) {
+            try {
+                handler_(req, res);
+            } catch (const std::exception& e) {
+                Log(L"[http] 处理 %ls 时抛异常: %s", ToUtf16(req.path).c_str(), e.what());
+                res.status = 500;
+                res.body = "internal error";
+            } catch (...) {
+                res.status = 500;
+                res.body = "internal error";
+            }
+        } else {
+            res.status = 404;
+        }
+    }
+
+    SendResponse(c, res);
 }
 
 void HttpServer::Loop() {
     const SOCKET ls = static_cast<SOCKET>(listenSock_);
 
-    while (!stopping_) {
-        // 用 select 带超时等待，Stop() 才能及时生效；直接阻塞在 accept 上
-        // 就得靠关 socket 去打断对端，那在不同 Windows 版本上行为不一致。
+    while (!stopping_.load()) {
+        // 用 select 带超时等待，Stop() 才能及时生效
         fd_set rd;
         FD_ZERO(&rd);
         FD_SET(ls, &rd);
@@ -156,131 +322,31 @@ void HttpServer::Loop() {
         SOCKET c = accept(ls, reinterpret_cast<sockaddr*>(&peer), &peerLen);
         if (c == INVALID_SOCKET) continue;
 
-        DWORD timeout = kRecvTimeoutMs;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        timeout = kSendTimeoutMs;
-        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-
-        // ── 读头 ──
-        std::string raw;
-        char buf[8192];
-        size_t headerEnd = std::string::npos;
-        while (headerEnd == std::string::npos) {
-            const int n = recv(c, buf, sizeof(buf), 0);
-            if (n <= 0) break;
-            raw.append(buf, static_cast<size_t>(n));
-            headerEnd = raw.find("\r\n\r\n");
-            if (raw.size() > kMaxHeaderBytes) break;
-        }
-
-        HttpResponse res;
-        // 头超限时 headerEnd 会是 npos（循环里主动 break 的），所以必须先比大小，
-        // 否则「头太大」永远走不到，只会被当成畸形请求。
-        if (headerEnd != std::string::npos && headerEnd > kMaxHeaderBytes) {
-            res.status = 413;
-            res.body = "header too large";
-        } else if (headerEnd == std::string::npos) {
-            res.status = raw.size() > kMaxHeaderBytes ? 413 : 400;
-            res.body = res.status == 413 ? "header too large" : "bad request";
-        }
-
-        HttpRequest req;
-        size_t bodyStart = 0;
-        if (res.status == 200) {
-            const std::string head = raw.substr(0, headerEnd);
-            bodyStart = headerEnd + 4;
-
-            // 请求行
-            size_t lineEnd = head.find("\r\n");
-            const std::string reqLine = head.substr(0, lineEnd);
-            size_t sp1 = reqLine.find(' ');
-            size_t sp2 = reqLine.find(' ', sp1 == std::string::npos ? sp1 : sp1 + 1);
-            if (sp1 == std::string::npos || sp2 == std::string::npos) {
-                res.status = 400;
-                res.body = "bad request line";
-            } else {
-                req.method = ToLower(reqLine.substr(0, sp1));
-                const std::string target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
-                const size_t q = target.find('?');
-                req.path = q == std::string::npos ? target : target.substr(0, q);
-                req.query = q == std::string::npos ? "" : target.substr(q + 1);
-
-                // 头
-                size_t pos = lineEnd + 2;
-                while (pos < head.size()) {
-                    size_t eol = head.find("\r\n", pos);
-                    if (eol == std::string::npos) eol = head.size();
-                    if (eol == pos) break;
-                    const std::string ln = head.substr(pos, eol - pos);
-                    const size_t colon = ln.find(':');
-                    if (colon != std::string::npos) {
-                        req.headers[ToLower(Trim(ln.substr(0, colon)))] = Trim(ln.substr(colon + 1));
-                    }
-                    pos = eol + 2;
-                }
+        {
+            std::lock_guard<std::mutex> lock(connMutex_);
+            if (stopping_.load() || activeConns_ >= kMaxConcurrentConns) {
+                HttpResponse busy;
+                busy.status = 503;
+                busy.body = "server busy";
+                SendResponse(c, busy);
+                continue;
             }
+            ++activeConns_;
         }
 
-        // ── 读 body ──
-        if (res.status == 200) {
-            size_t contentLength = 0;
-            auto it = req.headers.find("content-length");
-            if (it != req.headers.end()) {
-                try {
-                    contentLength = static_cast<size_t>(std::stoull(it->second));
-                } catch (...) {
-                    contentLength = 0;
-                }
+        try {
+            std::thread(&HttpServer::HandleClient, this, static_cast<uintptr_t>(c)).detach();
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(connMutex_);
+                --activeConns_;
+                connCv_.notify_all();
             }
-            if (contentLength > kMaxBodyBytes) {
-                res.status = 413;
-                res.body = "body too large";
-            } else if (contentLength > 0) {
-                std::string body = raw.substr(bodyStart);
-                while (body.size() < contentLength) {
-                    const int n = recv(c, buf, sizeof(buf), 0);
-                    if (n <= 0) break;
-                    body.append(buf, static_cast<size_t>(n));
-                }
-                if (body.size() < contentLength) {
-                    res.status = 400;
-                    res.body = "incomplete body";
-                } else {
-                    req.body = body.substr(0, contentLength);
-                }
-            }
+            HttpResponse err;
+            err.status = 503;
+            err.body = "server busy";
+            SendResponse(c, err);
         }
-
-        // ── 分发 ──
-        if (res.status == 200) {
-            if (handler_) {
-                try {
-                    handler_(req, res);
-                } catch (const std::exception& e) {
-                    Log(L"[http] 处理 %ls 时抛异常: %s", ToUtf16(req.path).c_str(), e.what());
-                    res.status = 500;
-                    res.body = "internal error";
-                } catch (...) {
-                    res.status = 500;
-                    res.body = "internal error";
-                }
-            } else {
-                res.status = 404;
-            }
-        }
-
-        // ── 回包 ──
-        std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + StatusText(res.status) + "\r\n";
-        out += "Content-Type: " + res.contentType + "\r\n";
-        out += "Content-Length: " + std::to_string(res.body.size()) + "\r\n";
-        out += "Connection: close\r\n";
-        for (const auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
-        out += "\r\n";
-        out += res.body;
-
-        SendAll(c, out);
-        shutdown(c, SD_SEND);
-        closesocket(c);
     }
 
     closesocket(ls);

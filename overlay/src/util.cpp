@@ -69,8 +69,9 @@ void Log(const wchar_t* fmt, ...) {
     wchar_t buf[4096];
     va_list ap;
     va_start(ap, fmt);
-    vswprintf_s(buf, fmt, ap);
+    _vsnwprintf_s(buf, ARRAYSIZE(buf), _TRUNCATE, fmt, ap);
     va_end(ap);
+    buf[ARRAYSIZE(buf) - 1] = L'\0';
 
     if (!IsImportantLog(buf)) return;
 
@@ -78,9 +79,11 @@ void Log(const wchar_t* fmt, ...) {
     GetLocalTime(&st);
 
     wchar_t line[4300];
-    swprintf_s(line, L"[%04d-%02d-%02d %02d:%02d:%02d.%03d] %ls\n",
-               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
-               st.wMilliseconds, buf);
+    _snwprintf_s(line, ARRAYSIZE(line), _TRUNCATE,
+                 L"[%04d-%02d-%02d %02d:%02d:%02d.%03d] %ls\n",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                 st.wMilliseconds, buf);
+    line[ARRAYSIZE(line) - 1] = L'\0';
 
     // 自己转成 UTF-8 再按字节写。
     // 用 fwprintf 会踩坑：MSVC 在 _wfopen 打开的流上按宽字符写，落盘是 UTF-16LE，

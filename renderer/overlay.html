@@ -122,10 +122,6 @@ document.addEventListener('mousedown', (e) => {
   // 挡掉 WebView2 自己的文本选中/拖拽：这一下已经被认成窗口操作了
   e.preventDefault();
 }, true);
-
-// 方便在宿主里按 F12 调试
-window.__sky = sky;
-window.__host = host;
 </script>
 </body>
 </html>

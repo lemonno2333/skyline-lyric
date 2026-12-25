@@ -1,0 +1,32 @@
+#include <winver.h>
+
+1 24 "overlay.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,1,0
+ PRODUCTVERSION 0,1,1,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "skyline-lyric"
+            VALUE "FileDescription", "Skyline Lyric Overlay Host"
+            VALUE "FileVersion", "0.1.1"
+            VALUE "InternalName", "overlay.exe"
+            VALUE "LegalCopyright", "GPL-3.0"
+            VALUE "OriginalFilename", "overlay.exe"
+            VALUE "ProductName", "Skyline Lyric Overlay"
+            VALUE "ProductVersion", "0.1.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -45,7 +45,7 @@ namespace util = sky;
 namespace {
 
 constexpr wchar_t kAppName[]  = L"天际屏歌词";
-constexpr wchar_t kVersion[]  = L"0.1.0";
+constexpr wchar_t kVersion[]  = L"0.1.1";
 constexpr wchar_t kWndClass[] = L"SkylineLyricOverlay";      // 歌词窗（跑 WebView2）
 constexpr wchar_t kWndClassBar[] = L"SkylineLyricToolbar";   // 工具栏窗（原生绘制）
 
@@ -172,9 +172,66 @@ struct Settings {
 Settings g_settings;
 
 // 页面就绪前收到的推送先存着，就绪后补发，避免「宿主先起、插件后推」的竞态
+// HTTP 与 UI 线程并发读写，需持 g_cacheMutex。
+std::mutex  g_cacheMutex;
 std::string g_lastLyrics;
 std::string g_lastSync;
 bool        g_haveLyrics = false;
+
+// 给 GET /settings 用的只读快照，避免与 UI 线程修改 g_settings（含 std::string）竞争。
+struct SettingsSnapshot {
+    int         bgAlpha = 88;
+    bool        locked = false;
+    bool        hideNative = true;
+    bool        fullscreen = false;
+    bool        visible = true;
+    int         fontSize = 58;
+    int         secondaryFontSize = 24;
+    bool        preferWordTiming = true;
+    int         ambientMaxVisible = 14;
+    bool        transparentBg = false;
+    std::string glowPolarity = "dark";
+    int         glowAlpha = 55;
+    bool        showTranslation = true;
+};
+std::mutex       g_settingsSnapMutex;
+SettingsSnapshot g_settingsSnap;
+
+void UpdateSettingsSnapshot() {
+    std::lock_guard<std::mutex> lock(g_settingsSnapMutex);
+    g_settingsSnap.bgAlpha = g_settings.bgAlpha;
+    g_settingsSnap.locked = g_settings.locked;
+    g_settingsSnap.hideNative = g_settings.hideNative;
+    g_settingsSnap.fullscreen = g_settings.fullscreen;
+    g_settingsSnap.visible = g_visible;
+    g_settingsSnap.fontSize = g_settings.fontSize;
+    g_settingsSnap.secondaryFontSize = g_settings.secondaryFontSize;
+    g_settingsSnap.preferWordTiming = g_settings.preferWordTiming;
+    g_settingsSnap.ambientMaxVisible = g_settings.ambientMaxVisible;
+    g_settingsSnap.transparentBg = g_settings.transparentBg;
+    g_settingsSnap.glowPolarity = g_settings.glowPolarity;
+    g_settingsSnap.glowAlpha = g_settings.glowAlpha;
+    g_settingsSnap.showTranslation = g_settings.showTranslation;
+}
+
+std::string TruncateUtf8(std::string s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t len = maxBytes;
+    while (len > 0 && (static_cast<unsigned char>(s[len]) & 0xC0) == 0x80) --len;
+    s.resize(len);
+    return s;
+}
+
+bool ConstantTimeEquals(const std::string& a, const std::string& b) {
+    unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
+    const size_t n = std::max(a.size(), b.size());
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+        const unsigned char cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+        diff |= static_cast<unsigned char>(ca ^ cb);
+    }
+    return diff == 0;
+}
 
 std::wstring SettingsPath() { return util::JoinPath(g_dataDir, L"settings.ini"); }
 std::wstring PortPath()     { return util::JoinPath(g_dataDir, L"port.json"); }
@@ -276,9 +333,11 @@ void LoadSettings() {
         g_settings.locked = false;
         util::Log(L"[设置] 旧版配置（无 settingsVersion），窗口形态按 v2 默认重置");
     }
+    UpdateSettingsSnapshot();
 }
 
 void SaveSettings() {
+    UpdateSettingsSnapshot();
     const RECT& r = g_settings.windowedRect;
     char buf[896];
     sprintf_s(buf,
@@ -344,11 +403,20 @@ void PushSettings() {
 
 // 页面就绪后把攒下的状态一次补齐
 void FlushPendingToPage() {
+    bool haveLyrics = false;
+    std::string lyrics;
+    std::string sync;
+    {
+        std::lock_guard<std::mutex> lock(g_cacheMutex);
+        haveLyrics = g_haveLyrics;
+        if (haveLyrics) lyrics = g_lastLyrics;
+        sync = g_lastSync;
+    }
     util::Log(L"[宿主] 页面就绪，补发缓存状态（歌词=%s）",
-              g_haveLyrics ? L"有" : L"无");
+              haveLyrics ? L"有" : L"无");
     PushSettings();
-    if (g_haveLyrics) PushJson("{\"type\":\"lyrics\",\"payload\":" + g_lastLyrics + "}");
-    if (!g_lastSync.empty()) PushJson("{\"type\":\"sync\",\"payload\":" + g_lastSync + "}");
+    if (haveLyrics) PushJson("{\"type\":\"lyrics\",\"payload\":" + lyrics + "}");
+    if (!sync.empty()) PushJson("{\"type\":\"sync\",\"payload\":" + sync + "}");
 }
 
 // ── 隐藏网易云的原生桌面歌词窗 ────────────────────────────
@@ -411,7 +479,7 @@ void ServeStatic(const std::string& urlPath, HttpResponse& res) {
 // ── HTTP 路由 ─────────────────────────────────────────────
 bool Authorized(const HttpRequest& req) {
     const auto it = req.headers.find("x-skyline-token");
-    return it != req.headers.end() && it->second == g_token;
+    return it != req.headers.end() && ConstantTimeEquals(it->second, g_token);
 }
 
 // ── 极简 JSON 取值 ────────────────────────────────────────
@@ -644,7 +712,7 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
                 res.body = "invalid log entry";
                 return;
             }
-            if (message.size() > 12000) message.resize(12000);
+            message = TruncateUtf8(std::move(message), 3000);
             const std::wstring levelWide = util::ToUtf16(level);
             const std::wstring messageWide = util::ToUtf16(message);
             util::Log(L"[插件][%ls] %ls", levelWide.c_str(), messageWide.c_str());
@@ -653,8 +721,11 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
         }
 
         if (req.path == "/lyrics") {
-            g_lastLyrics = req.body;
-            g_haveLyrics = true;
+            {
+                std::lock_guard<std::mutex> lock(g_cacheMutex);
+                g_lastLyrics = req.body;
+                g_haveLyrics = true;
+            }
             util::Log(L"[宿主] 收到歌词推送（%zu 字节）", req.body.size());
             PushJson("{\"type\":\"lyrics\",\"payload\":" + req.body + "}");
             // 标题栏的曲目信息与播放状态跟着歌词一起上来（换歌那一次两个都会带）
@@ -664,7 +735,10 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
             return;
         }
         if (req.path == "/sync") {
-            g_lastSync = req.body;
+            {
+                std::lock_guard<std::mutex> lock(g_cacheMutex);
+                g_lastSync = req.body;
+            }
             PushJson("{\"type\":\"sync\",\"payload\":" + req.body + "}");
             // 播放/暂停的**权威**在这里：插件每秒推一次进度，playing 就在里面
             PostPlayState(req.body);
@@ -672,8 +746,11 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
             return;
         }
         if (req.path == "/clear") {
-            g_haveLyrics = false;
-            g_lastLyrics.clear();
+            {
+                std::lock_guard<std::mutex> lock(g_cacheMutex);
+                g_haveLyrics = false;
+                g_lastLyrics.clear();
+            }
             PushJson("{\"type\":\"clear\"}");
             res.Json("{\"ok\":true}");
             return;
@@ -721,6 +798,11 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
                 res.body = "unauthorized";
                 return;
             }
+            SettingsSnapshot snap;
+            {
+                std::lock_guard<std::mutex> lock(g_settingsSnapMutex);
+                snap = g_settingsSnap;
+            }
             // bgAlpha 给的是 0..95 的**整数百分比**（页面那边收到的是它除以 100），
             // 插件设置页的滑块直接用这个数。
             char buf[512];
@@ -731,14 +813,14 @@ void HandleHttp(const HttpRequest& req, HttpResponse& res) {
                       "\"preferWordTiming\":%s,"
                       "\"ambientMaxVisible\":%d,\"transparentBg\":%s,"
                       "\"glowPolarity\":\"%s\",\"glowAlpha\":%d,\"showTranslation\":%s}",
-                      util::ToUtf8(kVersion).c_str(), g_settings.bgAlpha,
-                      BoolStr(g_settings.locked), BoolStr(g_settings.hideNative),
-                      BoolStr(g_settings.fullscreen), BoolStr(g_visible),
-                      g_settings.fontSize, g_settings.secondaryFontSize,
-                      BoolStr(g_settings.preferWordTiming),
-                      g_settings.ambientMaxVisible, BoolStr(g_settings.transparentBg),
-                      g_settings.glowPolarity.c_str(), g_settings.glowAlpha,
-                      BoolStr(g_settings.showTranslation));
+                      util::ToUtf8(kVersion).c_str(), snap.bgAlpha,
+                      BoolStr(snap.locked), BoolStr(snap.hideNative),
+                      BoolStr(snap.fullscreen), BoolStr(snap.visible),
+                      snap.fontSize, snap.secondaryFontSize,
+                      BoolStr(snap.preferWordTiming),
+                      snap.ambientMaxVisible, BoolStr(snap.transparentBg),
+                      snap.glowPolarity.c_str(), snap.glowAlpha,
+                      BoolStr(snap.showTranslation));
             res.Json(buf);
             return;
         }
@@ -892,6 +974,7 @@ void LayoutBar() {
 // ── 窗口 ──────────────────────────────────────────────────
 void SetVisible(bool visible) {
     g_visible = visible;
+    UpdateSettingsSnapshot();
     // 两个窗口是一体的，必须一起显隐 —— 只藏歌词窗会留一条工具栏孤零零挂在屏幕上
     ShowWindow(g_hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
     if (visible) {
@@ -1251,7 +1334,8 @@ void ApplySettingsPatch(const std::string& body) {
     // 独立 setter 的设置。写同一个文件，幂等。
     SaveSettings();
     PushSettings();
-    util::Log(L"[宿主] 设置已更新：%hs", body.c_str());
+    const std::string bodyBrief = TruncateUtf8(body, 512);
+    util::Log(L"[宿主] 设置已更新：%hs", bodyBrief.c_str());
 }
 
 /** 插件设置页那几个动作按钮。名字与托盘菜单的一一对应。 */
@@ -2103,9 +2187,11 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     if (!AcquireSingleInstance()) return 0;
 
-    // 进程声明自己懂 DPI，WebView2 才会按真实缩放渲染而不是被系统拉伸。
+    // 进程声明自己懂 DPI（优先 Per-Monitor V2），WebView2 才会按真实缩放渲染而不是被系统拉伸。
     // 必须在建任何窗口之前调用。
-    SetProcessDPIAware();
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        SetProcessDPIAware();
+    }
 
     // WebView2 要求线程先初始化 COM，否则 CreateCoreWebView2Environment 返回
     // CO_E_NOTINITIALIZED (0x800401F0)。
@@ -2199,11 +2285,19 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     }
 
     // ── WebView2 ──
+    bool enableDevTools = false;
+    {
+        const LPWSTR cmdLine = GetCommandLineW();
+        if (cmdLine && wcsstr(cmdLine, L"--devtools")) enableDevTools = true;
+        wchar_t envBuf[16]{};
+        const DWORD n = GetEnvironmentVariableW(L"SKYLINE_DEVTOOLS", envBuf, ARRAYSIZE(envBuf));
+        if (n > 0 && wcscmp(envBuf, L"1") == 0) enableDevTools = true;
+    }
     const std::wstring url =
         L"http://127.0.0.1:" + std::to_wstring(g_http.Port()) + L"/overlay.html";
     g_web.SetOnReady(FlushPendingToPage);
     g_web.SetOnCommand(HandlePageCommand);
-    if (!g_web.Init(g_hwnd, util::JoinPath(g_dataDir, L"webview2"), url)) {
+    if (!g_web.Init(g_hwnd, util::JoinPath(g_dataDir, L"webview2"), url, enableDevTools)) {
         util::Log(L"[致命] WebView2 初始化失败");
         return 1;
     }

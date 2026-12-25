@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "slug": "skyline-lyric",
   "name": "天际屏桌面歌词",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "betterncm_version": ">=1.0.0",
   "author": "lemonno2333",
   "author_link": "https://github.com/lemonno2333",

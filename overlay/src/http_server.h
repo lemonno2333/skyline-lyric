@@ -4,20 +4,23 @@
 // 不支持 chunked、不支持 keep-alive、不支持 HTTPS —— 本地回环上用不到，
 // 少写这些就少一堆出错的地方。
 //
-// 连接是「一次一个、串行处理」：不 accept 后另起线程。本地请求都很小，
-// 串行带来的延迟可以忽略，换来的是 Stop() 时不会有悬挂线程碰已释放的对象。
+// 每个连接起独立短生命周期线程，并限制最大并发数与总请求超时，避免慢连接
+// 拖死控制面；Stop() 会等待所有在途连接线程退出后再释放资源。
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 
 namespace sky {
 
 struct HttpRequest {
-    std::string method;                              // 已转大写
+    std::string method;                              // 已转小写
     std::string path;                                // 不含 query
     std::string query;
     std::string body;
@@ -54,12 +57,16 @@ public:
 
 private:
     void Loop();
+    void HandleClient(uintptr_t sock);
 
-    uintptr_t  listenSock_ = ~uintptr_t(0);   // INVALID_SOCKET，避免在这里引 winsock2.h
-    uint16_t   port_ = 0;
-    bool       stopping_ = false;
-    Handler    handler_;
-    std::thread thread_;
+    uintptr_t                listenSock_ = ~uintptr_t(0);   // INVALID_SOCKET，避免在这里引 winsock2.h
+    uint16_t                 port_ = 0;
+    std::atomic<bool>        stopping_{false};
+    std::mutex               connMutex_;
+    std::condition_variable  connCv_;
+    int                      activeConns_ = 0;
+    Handler                  handler_;
+    std::thread              thread_;
 };
 
 }  // namespace sky

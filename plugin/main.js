@@ -122,9 +122,23 @@
     } catch { /* 清理失败不影响启动 */ }
   }
 
+  function sanitizeCustomExePath(raw) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return '';
+    if (/["<>|*?\u0000-\u001f]/.test(trimmed) || !/\.exe$/i.test(trimmed)) {
+      log('自定义宿主路径无效，无法启动（必须是本地 .exe 可执行文件路径）');
+      return '';
+    }
+    return trimmed;
+  }
+
   async function resolveHostExe({ extract = true } = {}) {
-    const custom = String(cfg('exePath', '') ?? '').trim();
-    if (custom) return { path: custom, source: 'custom' };
+    const rawCustom = String(cfg('exePath', '') ?? '').trim();
+    if (rawCustom) {
+      const validCustom = sanitizeCustomExePath(rawCustom);
+      if (!validCustom) return { path: '', source: 'invalid-custom' };
+      return { path: validCustom, source: 'custom' };
+    }
 
     const dataPath = await getDataPath();
     const runtimeName = `runtime-${runtimeVersionTag()}`;
@@ -1170,7 +1184,8 @@
   function hookOnProcessLyrics() {
     const prev = window.onProcessLyrics;
     if (typeof prev !== 'function') return false;
-    window.onProcessLyrics = function (lyric, songId) {
+    if (prev.__skyWrapped) return true;
+    const wrapped = function (lyric, songId) {
       try {
         // 载荷就是歌词对象本身，直接交下去（onLyricPayload 里会挖出 lrc/yrc）
         if (extractRaw(lyric)) {
@@ -1179,6 +1194,8 @@
       } catch (e) { log('onProcessLyrics 处理失败', String(e)); }
       return prev.apply(this, arguments);
     };
+    wrapped.__skyWrapped = true;
+    window.onProcessLyrics = wrapped;
     log('window.onProcessLyrics 已挂上');
     return true;
   }
@@ -1186,7 +1203,8 @@
   function wrapFetch() {
     const orig = window.fetch;
     if (typeof orig !== 'function') return false;
-    window.fetch = function (input, init) {
+    if (orig.__skyWrapped) return true;
+    const wrapped = function (input, init) {
       const url = typeof input === 'string' ? input : (input?.url ?? '');
       const p = orig.apply(this, arguments);
       if (LYRIC_URL.test(url)) {
@@ -1196,6 +1214,8 @@
       }
       return p;
     };
+    wrapped.__skyWrapped = true;
+    window.fetch = wrapped;
     return true;
   }
 
@@ -1203,19 +1223,28 @@
     if (typeof XMLHttpRequest === 'undefined' || !XMLHttpRequest.prototype) return false;
     const open = XMLHttpRequest.prototype.open;
     const send = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      this.__skyUrl = url;
-      return open.apply(this, arguments);
-    };
-    XMLHttpRequest.prototype.send = function () {
-      const url = this.__skyUrl;
-      if (url && LYRIC_URL.test(url)) {
-        this.addEventListener('load', () => {
-          try { onLyricPayload(url, JSON.parse(this.responseText)); } catch {}
-        });
-      }
-      return send.apply(this, arguments);
-    };
+    if (open.__skyWrapped && send.__skyWrapped) return true;
+    if (!open.__skyWrapped) {
+      const wrappedOpen = function (method, url) {
+        this.__skyUrl = url;
+        return open.apply(this, arguments);
+      };
+      wrappedOpen.__skyWrapped = true;
+      XMLHttpRequest.prototype.open = wrappedOpen;
+    }
+    if (!send.__skyWrapped) {
+      const wrappedSend = function () {
+        const url = this.__skyUrl;
+        if (url && LYRIC_URL.test(url)) {
+          this.addEventListener('load', () => {
+            try { onLyricPayload(url, JSON.parse(this.responseText)); } catch {}
+          });
+        }
+        return send.apply(this, arguments);
+      };
+      wrappedSend.__skyWrapped = true;
+      XMLHttpRequest.prototype.send = wrappedSend;
+    }
     return true;
   }
 
@@ -1730,56 +1759,98 @@
     attachChannel();
   }
 
+  // channel.registerCall 为单槽接口：对我们关注的事件做链式多播包装，
+  // 避免覆盖其他插件或网易云自身后续注册的回调。
+  const upstreamChannelListeners = new Map();
+  let channelRegisterWrapped = false;
+  let origRegisterCall = null;
+
+  function handleChannelProgress(...args) {
+    // 自愈之后头几条必须留下原始载荷：形状要是变了，这里是唯一的证据。
+    if (probe > 0) { probe -= 1; log('（自愈后）onPlayProgress 载荷', args); }
+    lastEventAt = Date.now();
+    healGap = HEAL_MIN_INTERVAL_MS;
+    const evSong = songIdFromArgs(args);
+    if (evSong) {
+      lastEventSong = evSong;
+      if (host) void fetchLyricsForSong(evSong);
+    }
+    const seconds = parsePosition(args);
+    // 上限一天的秒数：真读到歌曲 id 那种大数时在这里当场拦下，而不是把进度
+    // 一跳到几十万秒，那会让画面直接跳到歌词末尾。
+    if (seconds === null || seconds < 0 || seconds > 86400) {
+      if (progressSeen++ < 5) log('onPlayProgress 载荷不认识，忽略', args);
+      return;
+    }
+    if (progressSeen++ < 5) log(`onPlayProgress ${seconds}s`, args);
+    const posMs = seconds * 1000;
+    // 位置在**往前走**才说明在播。以前这里是无条件 `lastPlaying = true`，于是刚收到
+    // 的暂停会被紧接着的一条进度事件冲回播放态 —— 用户看到的就是「暂停了歌词还在
+    // 自己滚」（暂停时网易云仍会发进度事件，只是位置不变）。
+    //
+    // stateKnown 兜的是另一种情形：刚启动就播到一半、还没收到过 onPlayState，
+    // 那时只能靠进度事件推断。一旦收到过权威值，状态就只由 onPlayState 说了算。
+    if (!stateKnown && posMs !== lastPosMs) lastPlaying = true;
+    lastPosMs = posMs;
+    throttleSync();
+  }
+
+  function handleChannelState(...args) {
+    if (probe > 0) { probe -= 1; log('（自愈后）onPlayState 载荷', args); }
+    lastEventAt = Date.now();
+    healGap = HEAL_MIN_INTERVAL_MS;
+    const evSong = songIdFromArgs(args);
+    if (evSong) {
+      lastEventSong = evSong;
+      if (host) void fetchLyricsForSong(evSong);
+    }
+    const flag = parsePlayFlag(args);
+    if (stateSeen++ < 5) log(`onPlayState -> ${flag}`, args);
+    if (flag === null) return;   // 没见过这种载荷：保持原状态，日志里留着现场
+    // 这是权威值：从此进度事件不能再翻播放状态（见 onPlayProgress 里那段）
+    stateKnown = true;
+    lastPlaying = flag;
+    throttleSync();
+  }
+
+  const CHANNEL_DISPATCHERS = {
+    'audioplayer.onPlayProgress': function skylineProgressMulticast(...args) {
+      try { handleChannelProgress(...args); } catch (e) { log('onPlayProgress 处理异常', String(e)); }
+      const upstream = upstreamChannelListeners.get('audioplayer.onPlayProgress');
+      if (typeof upstream === 'function') return upstream.apply(this, args);
+    },
+    'audioplayer.onPlayState': function skylineStateMulticast(...args) {
+      try { handleChannelState(...args); } catch (e) { log('onPlayState 处理异常', String(e)); }
+      const upstream = upstreamChannelListeners.get('audioplayer.onPlayState');
+      if (typeof upstream === 'function') return upstream.apply(this, args);
+    },
+  };
+
+  function wrapChannelRegister() {
+    if (channelRegisterWrapped) return true;
+    if (typeof channel === 'undefined' || typeof channel.registerCall !== 'function') return false;
+    origRegisterCall = channel.registerCall;
+    const orig = origRegisterCall;
+    const wrapped = function (name, fn) {
+      const dispatcher = CHANNEL_DISPATCHERS[name];
+      if (!dispatcher) return orig.apply(this, arguments);
+      if (typeof fn === 'function' && fn !== dispatcher) {
+        upstreamChannelListeners.set(name, fn);
+      }
+      return orig.call(this, name, dispatcher);
+    };
+    wrapped.__skyWrapped = true;
+    channel.registerCall = wrapped;
+    channelRegisterWrapped = true;
+    return true;
+  }
+
   function attachChannel() {
     if (typeof channel === 'undefined' || typeof channel.registerCall !== 'function') return false;
-
-    channel.registerCall('audioplayer.onPlayProgress', (...args) => {
-      // 自愈之后头几条必须留下原始载荷：形状要是变了，这里是唯一的证据。
-      if (probe > 0) { probe -= 1; log('（自愈后）onPlayProgress 载荷', args); }
-      lastEventAt = Date.now();
-      healGap = HEAL_MIN_INTERVAL_MS;
-      const evSong = songIdFromArgs(args);
-      if (evSong) {
-        lastEventSong = evSong;
-        if (host) void fetchLyricsForSong(evSong);
-      }
-      const seconds = parsePosition(args);
-      // 上限一天的秒数：真读到歌曲 id 那种大数时在这里当场拦下，而不是把进度
-      // 一跳到几十万秒，那会让画面直接跳到歌词末尾。
-      if (seconds === null || seconds < 0 || seconds > 86400) {
-        if (progressSeen++ < 5) log('onPlayProgress 载荷不认识，忽略', args);
-        return;
-      }
-      if (progressSeen++ < 5) log(`onPlayProgress ${seconds}s`, args);
-      const posMs = seconds * 1000;
-      // 位置在**往前走**才说明在播。以前这里是无条件 `lastPlaying = true`，于是刚收到
-      // 的暂停会被紧接着的一条进度事件冲回播放态 —— 用户看到的就是「暂停了歌词还在
-      // 自己滚」（暂停时网易云仍会发进度事件，只是位置不变）。
-      //
-      // stateKnown 兜的是另一种情形：刚启动就播到一半、还没收到过 onPlayState，
-      // 那时只能靠进度事件推断。一旦收到过权威值，状态就只由 onPlayState 说了算。
-      if (!stateKnown && posMs !== lastPosMs) lastPlaying = true;
-      lastPosMs = posMs;
-      throttleSync();
-    });
-
-    channel.registerCall('audioplayer.onPlayState', (...args) => {
-      if (probe > 0) { probe -= 1; log('（自愈后）onPlayState 载荷', args); }
-      lastEventAt = Date.now();
-      healGap = HEAL_MIN_INTERVAL_MS;
-      const evSong = songIdFromArgs(args);
-      if (evSong) {
-        lastEventSong = evSong;
-        if (host) void fetchLyricsForSong(evSong);
-      }
-      const flag = parsePlayFlag(args);
-      if (stateSeen++ < 5) log(`onPlayState -> ${flag}`, args);
-      if (flag === null) return;   // 没见过这种载荷：保持原状态，日志里留着现场
-      // 这是权威值：从此进度事件不能再翻播放状态（见 onPlayProgress 里那段）
-      stateKnown = true;
-      lastPlaying = flag;
-      throttleSync();
-    });
+    wrapChannelRegister();
+    const register = origRegisterCall ?? channel.registerCall;
+    register.call(channel, 'audioplayer.onPlayProgress', CHANNEL_DISPATCHERS['audioplayer.onPlayProgress']);
+    register.call(channel, 'audioplayer.onPlayState', CHANNEL_DISPATCHERS['audioplayer.onPlayState']);
 
     log('已订阅 channel: audioplayer.onPlayProgress / onPlayState');
     // attachChannel 会被反复调用（启动时轮询、自愈时重来），看护定时器只能有一个。
@@ -1946,6 +2017,10 @@
       const resolved = await resolveHostExe({ extract: false });
       if (!resolved) {
         exeHint.textContent = '当前状态：未找到 overlay.exe，请重新安装完整插件包或手动填写路径。';
+        return;
+      }
+      if (resolved.source === 'invalid-custom') {
+        exeHint.textContent = '当前状态：自定义路径无效（请填写不含引号/通配符的本地 .exe 路径，或留空自动寻址）。';
         return;
       }
       const labelMap = {

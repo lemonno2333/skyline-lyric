@@ -51,12 +51,34 @@ bool JsonStringField(const std::wstring& json, const wchar_t* key, std::wstring*
     return false;
 }
 
+// 从 "http://127.0.0.1:<port>/..." 提取精确 Origin 前缀（含尾随 '/'）。
+// 严格校验端口全部是数字，防止 userinfo（如 127.0.0.1:80@evil.com）或其他端口绕过。
+std::wstring ExtractAllowedPrefix(const std::wstring& url) {
+    const std::wstring schemeHost = L"http://127.0.0.1:";
+    if (url.rfind(schemeHost, 0) != 0) return L"";
+    const size_t portStart = schemeHost.size();
+    const size_t slash = url.find(L'/', portStart);
+    const size_t portEnd = slash == std::wstring::npos ? url.size() : slash;
+    if (portEnd == portStart) return L"";
+    for (size_t i = portStart; i < portEnd; ++i) {
+        if (url[i] < L'0' || url[i] > L'9') return L"";
+    }
+    return url.substr(0, portEnd) + L"/";
+}
+
+bool IsAllowedOriginUrl(const std::wstring& uri, const std::wstring& allowedPrefix) {
+    if (allowedPrefix.empty()) return false;
+    return uri.rfind(allowedPrefix, 0) == 0;
+}
+
 }  // namespace
 
 WebHost::~WebHost() { Close(); }
 
-bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstring& url) {
+bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstring& url,
+                   bool enableDevTools) {
     hwnd_ = hwnd;
+    allowedPrefix_ = ExtractAllowedPrefix(url);
     impl_ = new Impl();
 
     EnsureDir(userDataDir);
@@ -66,7 +88,7 @@ bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstrin
     const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, userDataDir.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [this, url](HRESULT res, ICoreWebView2Environment* env) -> HRESULT {
+            [this, url, enableDevTools](HRESULT res, ICoreWebView2Environment* env) -> HRESULT {
                 if (FAILED(res) || !env) {
                     Log(L"[webview] 创建 Environment 失败 hr=0x%08lX —— WebView2 Runtime 是否已安装？",
                         static_cast<unsigned long>(res));
@@ -76,7 +98,7 @@ bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstrin
                 return env->CreateCoreWebView2Controller(
                     hwnd_,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [this, url](HRESULT res2, ICoreWebView2Controller* controller) -> HRESULT {
+                        [this, url, enableDevTools](HRESULT res2, ICoreWebView2Controller* controller) -> HRESULT {
                             if (FAILED(res2) || !controller) {
                                 Log(L"[webview] 创建 Controller 失败 hr=0x%08lX",
                                     static_cast<unsigned long>(res2));
@@ -108,7 +130,7 @@ bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstrin
                                 settings->put_AreDefaultContextMenusEnabled(FALSE);
                                 settings->put_IsStatusBarEnabled(FALSE);
                                 settings->put_IsZoomControlEnabled(FALSE);
-                                settings->put_AreDevToolsEnabled(TRUE);   // 出问题时要能查
+                                settings->put_AreDevToolsEnabled(enableDevTools ? TRUE : FALSE);
                             }
 
                             // 页面 → 宿主
@@ -116,6 +138,17 @@ bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstrin
                                 Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                                     [this](ICoreWebView2*,
                                            ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                                        LPWSTR src = nullptr;
+                                        bool sourceAllowed = false;
+                                        if (SUCCEEDED(args->get_Source(&src)) && src) {
+                                            sourceAllowed = IsAllowedOriginUrl(src, allowedPrefix_);
+                                            CoTaskMemFree(src);
+                                        }
+                                        if (!sourceAllowed) {
+                                            Log(L"[webview] 拒绝非本机源的 WebMessage");
+                                            return S_OK;
+                                        }
+
                                         // 必须用 get_WebMessageAsJson：页面发的是对象，
                                         // TryGetWebMessageAsString 只对字符串消息有效，会直接失败。
                                         LPWSTR raw = nullptr;
@@ -149,16 +182,15 @@ bool WebHost::Init(HWND hwnd, const std::wstring& userDataDir, const std::wstrin
                                     }).Get(),
                                 &impl_->msgToken);
 
-                            // 只允许留在本机页面上，防止页面被导航到外站
+                            // 只允许留在本机精确端口页面上，防止外部导航与其他端口/userinfo 绕过
                             impl_->webview->add_NavigationStarting(
                                 Callback<ICoreWebView2NavigationStartingEventHandler>(
-                                    [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                                    [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                                         LPWSTR uri = nullptr;
                                         if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                                             const std::wstring u(uri);
                                             CoTaskMemFree(uri);
-                                            if (u.rfind(L"http://127.0.0.1:", 0) != 0 &&
-                                                u != L"about:blank") {
+                                            if (!IsAllowedOriginUrl(u, allowedPrefix_)) {
                                                 Log(L"[webview] 拦截外部导航: %ls", u.c_str());
                                                 args->put_Cancel(TRUE);
                                             }
